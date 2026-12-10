@@ -49,8 +49,12 @@ public class Teleporter {
         final RandomTPConfig tpConfig = this.config.get();
         final int x = current.nextInt(tpConfig.minX(), tpConfig.maxX());
         final int z = current.nextInt(tpConfig.minZ(), tpConfig.maxZ());
-        return world.getChunkAtAsyncUrgently(x >> 4, z >> 4)
+        // never generate: an ungenerated chunk completes with null and counts as a failed attempt
+        return world.getChunkAtAsync(x >> 4, z >> 4, false, true)
                 .thenApply(c -> {
+                    if (c == null) {
+                        return null;
+                    }
                     final var chunkSnapshot = c.getChunkSnapshot();
                     int y = chunkSnapshot.getHighestBlockYAt(x & 15, z & 15) - 1; // subtract 1
                     // so block checks and stuff work
