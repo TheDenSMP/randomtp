@@ -7,6 +7,8 @@ import me.bristermitten.mittenlib.config.names.NamingPattern;
 import me.bristermitten.mittenlib.config.names.NamingPatterns;
 import me.bristermitten.mittenlib.lang.LangMessage;
 
+import java.util.List;
+
 @Config(requireDynamicInitialization = false)
 @Source("config.yml")
 @NamingPattern(NamingPatterns.LOWER_KEBAB_CASE)
@@ -20,6 +22,18 @@ public interface RandomTPConfig {
     int maxZ();
 
     int minZ();
+
+    /** Biome keys (e.g. "ocean", "minecraft:frozen_river") never landed in. */
+    default List<String> blockedBiomes() {
+        return List.of("ocean", "deep_ocean", "warm_ocean", "lukewarm_ocean", "deep_lukewarm_ocean", "cold_ocean",
+                "deep_cold_ocean", "frozen_ocean", "deep_frozen_ocean", "river", "frozen_river", "beach",
+                "snowy_beach", "stony_shore");
+    }
+
+    /** Materials never landed on. */
+    default List<String> blockedFloors() {
+        return List.of("ice", "packed_ice", "blue_ice", "frosted_ice");
+    }
 
     MessageConfig messages();
 

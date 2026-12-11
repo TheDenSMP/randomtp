@@ -64,7 +64,7 @@ public class Teleporter {
                     if (c == null) {
                         return null;
                     }
-                    final ChunkSnapshot snapshot = c.getChunkSnapshot();
+                    final ChunkSnapshot snapshot = c.getChunkSnapshot(true, true, false);
                     final int lx = x & 15, lz = z & 15;
                     // getHighestBlockYAt is the top non-air block itself (WORLD_SURFACE, so leaves count)
                     int top = snapshot.getHighestBlockYAt(lx, lz);
@@ -72,7 +72,12 @@ public class Teleporter {
                     while (top > world.getMinHeight() && isTreeTop(snapshot.getBlockType(lx, top, lz))) {
                         top--;
                     }
-                    if (!isSafeFloor(snapshot.getBlockType(lx, top, lz))
+                    final Material floor = snapshot.getBlockType(lx, top, lz);
+                    final String biome = snapshot.getBiome(lx, top + 1, lz).getKey().getKey();
+                    if (isBlocked(tpConfig.blockedBiomes(), biome) || isBlocked(tpConfig.blockedFloors(), floor.getKey().getKey())) {
+                        return null;
+                    }
+                    if (!isSafeFloor(floor)
                             || top + 2 >= world.getMaxHeight()
                             || !isPassable(snapshot.getBlockType(lx, top + 1, lz))
                             || !isPassable(snapshot.getBlockType(lx, top + 2, lz))) {
@@ -87,6 +92,16 @@ public class Teleporter {
                     return findFreeLocation(world, attempts + 1);
                 });
 
+    }
+
+    private static boolean isBlocked(java.util.List<String> list, String key) {
+        for (String entry : list) {
+            final String e = entry.toLowerCase(java.util.Locale.ROOT);
+            if (e.equals(key) || e.equals("minecraft:" + key)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean isTreeTop(Material type) {
