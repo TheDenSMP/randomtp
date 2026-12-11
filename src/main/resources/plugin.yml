@@ -1,9 +1,12 @@
 name: RandomTP
 version: 1.0
+api-version: '26.3'
 author: BristerMitten
 main: net.developerden.randomtp.RandomTP
 depend:
   - Vault
+softdepend:
+  - HuskClaims
   - RedClaims
 commands:
   randomtp:

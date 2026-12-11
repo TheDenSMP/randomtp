@@ -1,11 +1,11 @@
 package net.developerden.randomtp;
 
+import net.developerden.randomtp.claims.ClaimProvider;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.World;
 import org.bukkit.entity.Player;
 import org.jetbrains.annotations.NotNull;
-import redempt.redclaims.claim.ClaimMap;
 
 import javax.inject.Inject;
 import javax.inject.Provider;
@@ -17,11 +17,13 @@ import java.util.concurrent.ThreadLocalRandom;
 
 public class Teleporter {
     private final Provider<RandomTPConfig> config;
+    private final ClaimProvider claims;
     private final Set<UUID> teleporting = ConcurrentHashMap.newKeySet();
 
     @Inject
-    public Teleporter(Provider<RandomTPConfig> config) {
+    public Teleporter(Provider<RandomTPConfig> config, ClaimProvider claims) {
         this.config = config;
+        this.claims = claims;
     }
 
     public CompletableFuture<Location> teleport(@NotNull Player player) {
@@ -29,12 +31,17 @@ public class Teleporter {
             return CompletableFuture.failedFuture(new AlreadyTeleportingException());
         }
         teleporting.add(player.getUniqueId());
-        return findFreeLocation(player.getWorld(), 0)
+        // start inside the future so that a synchronous throw also reaches whenComplete
+        return CompletableFuture.completedFuture(player.getWorld())
+                .thenCompose(world -> findFreeLocation(world, 0))
                 .thenCompose(location -> player.teleportAsync(location)
-                        .thenApply(v -> {
-                            teleporting.remove(player.getUniqueId());
+                        .thenApply(teleported -> {
+                            if (!teleported) {
+                                throw new TeleportRejectedException();
+                            }
                             return location;
-                        }));
+                        }))
+                .whenComplete((location, error) -> teleporting.remove(player.getUniqueId()));
     }
 
     public boolean canTeleport(@NotNull Player player) {
@@ -66,7 +73,7 @@ public class Teleporter {
                     return new Location(world, x, y + 1.0, z);
                 })
                 .thenCompose(location -> {
-                    if (location != null && ClaimMap.getClaim(location) == null) {
+                    if (location != null && !claims.isClaimed(location)) {
                         return CompletableFuture.completedFuture(location);
                     }
                     return findFreeLocation(world, attempts + 1);
@@ -75,6 +82,9 @@ public class Teleporter {
     }
 
     public static class AllTeleportAttemptsFailedException extends RuntimeException {
+    }
+
+    public static class TeleportRejectedException extends RuntimeException {
     }
 
     public static class AlreadyTeleportingException extends RuntimeException {

@@ -13,6 +13,7 @@ import org.jetbrains.annotations.Nullable;
 import javax.inject.Inject;
 import javax.inject.Provider;
 import java.util.List;
+import java.util.concurrent.CompletionException;
 
 public class RandomTPCommand implements TabExecutor {
     public static final String PLAYER = "{player}";
@@ -41,7 +42,11 @@ public class RandomTPCommand implements TabExecutor {
             return;
         }
         final boolean teleportingSelf = args.length == 0;
-        if (!(sender instanceof Player) && (teleportingSelf || !sender.hasPermission("devden.randomtp.other"))) {
+        if (!teleportingSelf && !sender.hasPermission("devden.randomtp.other")) {
+            lang.send(sender, RandomTPConfig.MessageConfig::noPermission);
+            return;
+        }
+        if (teleportingSelf && !(sender instanceof Player)) {
             lang.send(sender, RandomTPConfig.MessageConfig::notAPlayer);
             return;
         }
@@ -55,28 +60,36 @@ public class RandomTPCommand implements TabExecutor {
             lang.send(target, RandomTPConfig.MessageConfig::tpFailedAlreadyTeleporting, Maps.of(PLAYER, target.getName()));
             return;
         }
+        // teleporting someone else is for console / admin use, so it's free
         final int cost = configProvider.get().tpCost();
-        if (teleportingSelf && !economy.has(target, cost)) {
-            lang.send(target, RandomTPConfig.MessageConfig::tpFailedMoney, Maps.of(PLAYER, target.getName(), "{price}", cost));
-            return;
+        if (teleportingSelf) {
+            if (!economy.has(target, cost)) {
+                lang.send(target, RandomTPConfig.MessageConfig::tpFailedMoney, Maps.of(PLAYER, target.getName(), "{price}", cost));
+                return;
+            }
+            economy.withdrawPlayer(target, cost);
         }
-
-        economy.withdrawPlayer(target, cost);
 
         lang.send(target, RandomTPConfig.MessageConfig::tpStarting, Maps.of(PLAYER, target.getName()));
         teleporter.teleport(target)
-                .exceptionally(e -> {
-                    lang.send(target, RandomTPConfig.MessageConfig::tpFailed, Maps.of(PLAYER, target.getName()));
-                    economy.depositPlayer(target, cost);
-                    if (e instanceof Teleporter.AlreadyTeleportingException) {
-                        lang.send(target, RandomTPConfig.MessageConfig::tpFailedAlreadyTeleporting, Maps.of(PLAYER, target.getName()));
-                    } else if (!(e instanceof Teleporter.AllTeleportAttemptsFailedException)) {
-                        e.printStackTrace(); // it's an actually serious error and we should log it
+                .whenComplete((location, error) -> {
+                    if (error == null) {
+                        lang.send(target, RandomTPConfig.MessageConfig::tpSuccess,
+                                Maps.of("{location}", location.getX() + ", " + location.getY() + ", " + location.getZ()));
+                        return;
                     }
-                    return null;
-                })
-                .thenAccept(location -> lang.send(target, RandomTPConfig.MessageConfig::tpSuccess,
-                        Maps.of("{location}", location.getX() + ", " + location.getY() + ", " + location.getZ())));
+                    final Throwable cause = error instanceof CompletionException ? error.getCause() : error;
+                    lang.send(target, RandomTPConfig.MessageConfig::tpFailed, Maps.of(PLAYER, target.getName()));
+                    if (teleportingSelf) {
+                        economy.depositPlayer(target, cost);
+                    }
+                    if (cause instanceof Teleporter.AlreadyTeleportingException) {
+                        lang.send(target, RandomTPConfig.MessageConfig::tpFailedAlreadyTeleporting, Maps.of(PLAYER, target.getName()));
+                    } else if (!(cause instanceof Teleporter.AllTeleportAttemptsFailedException
+                            || cause instanceof Teleporter.TeleportRejectedException)) {
+                        cause.printStackTrace(); // it's an actually serious error and we should log it
+                    }
+                });
     }
 
     @Override
