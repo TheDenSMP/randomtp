@@ -1,8 +1,10 @@
 package net.developerden.randomtp;
 
 import net.developerden.randomtp.claims.ClaimProvider;
+import org.bukkit.ChunkSnapshot;
 import org.bukkit.Location;
 import org.bukkit.Material;
+import org.bukkit.Tag;
 import org.bukkit.World;
 import org.bukkit.entity.Player;
 import org.jetbrains.annotations.NotNull;
@@ -62,15 +64,21 @@ public class Teleporter {
                     if (c == null) {
                         return null;
                     }
-                    final var chunkSnapshot = c.getChunkSnapshot();
-                    int y = chunkSnapshot.getHighestBlockYAt(x & 15, z & 15) - 1; // subtract 1
-                    // so block checks and stuff work
-
-                    final Material blockType = chunkSnapshot.getBlockType(x & 15, y, z & 15);
-                    if (!blockType.isBlock() || blockType == Material.WATER || blockType == Material.LAVA) {
+                    final ChunkSnapshot snapshot = c.getChunkSnapshot();
+                    final int lx = x & 15, lz = z & 15;
+                    // getHighestBlockYAt is the top non-air block itself (WORLD_SURFACE, so leaves count)
+                    int top = snapshot.getHighestBlockYAt(lx, lz);
+                    // land on the ground under trees rather than in the canopy
+                    while (top > world.getMinHeight() && isTreeTop(snapshot.getBlockType(lx, top, lz))) {
+                        top--;
+                    }
+                    if (!isSafeFloor(snapshot.getBlockType(lx, top, lz))
+                            || top + 2 >= world.getMaxHeight()
+                            || !isPassable(snapshot.getBlockType(lx, top + 1, lz))
+                            || !isPassable(snapshot.getBlockType(lx, top + 2, lz))) {
                         return null;
                     }
-                    return new Location(world, x, y + 1.0, z);
+                    return new Location(world, x + 0.5, top + 1.0, z + 0.5);
                 })
                 .thenCompose(location -> {
                     if (location != null && !claims.isClaimed(location)) {
@@ -79,6 +87,36 @@ public class Teleporter {
                     return findFreeLocation(world, attempts + 1);
                 });
 
+    }
+
+    private static boolean isTreeTop(Material type) {
+        return Tag.LEAVES.isTagged(type) || Tag.LOGS.isTagged(type) || type.isAir()
+                || type == Material.VINE || type == Material.MANGROVE_ROOTS || type == Material.BAMBOO;
+    }
+
+    static boolean isSafeFloor(Material type) {
+        if (!type.isSolid() || Tag.LEAVES.isTagged(type)) {
+            return false;
+        }
+        return switch (type) {
+            case MAGMA_BLOCK, CACTUS, CAMPFIRE, SOUL_CAMPFIRE, POWDER_SNOW, POINTED_DRIPSTONE, SWEET_BERRY_BUSH -> false;
+            default -> true;
+        };
+    }
+
+    static boolean isPassable(Material type) {
+        if (type.isAir()) {
+            return true;
+        }
+        if (type.isSolid()) {
+            return false;
+        }
+        return switch (type) {
+            case WATER, LAVA, BUBBLE_COLUMN, POWDER_SNOW, FIRE, SOUL_FIRE, COBWEB, SWEET_BERRY_BUSH,
+                 POINTED_DRIPSTONE, CAMPFIRE, SOUL_CAMPFIRE, NETHER_PORTAL, END_PORTAL, KELP, KELP_PLANT,
+                 SEAGRASS, TALL_SEAGRASS -> false;
+            default -> true;
+        };
     }
 
     public static class AllTeleportAttemptsFailedException extends RuntimeException {

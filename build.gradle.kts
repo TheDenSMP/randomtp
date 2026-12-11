@@ -29,9 +29,9 @@ dependencies {
     compileOnly("net.william278.huskclaims:huskclaims-common:1.5.10")
     compileOnly("com.github.Redempt:RedClaims:298da532bd")
 
-    implementation("me.bristermitten:mittenlib-core:7.0.0-SNAPSHOT")
-    implementation("me.bristermitten:mittenlib-minimessage:7.0.0-SNAPSHOT")
-    annotationProcessor("me.bristermitten:mittenlib-annotation-processor:7.0.0-SNAPSHOT")
+    implementation("me.bristermitten:mittenlib-core:7.1.0-SNAPSHOT")
+    implementation("me.bristermitten:mittenlib-minimessage:7.1.0-SNAPSHOT")
+    annotationProcessor("me.bristermitten:mittenlib-annotation-processor:7.1.0-SNAPSHOT")
 
     testImplementation("org.junit.jupiter:junit-jupiter:6.1.3")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
