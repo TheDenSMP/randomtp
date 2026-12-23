@@ -1,6 +1,8 @@
 package net.developerden.randomtp;
 
+import net.developerden.randomtp.borders.ChunkyBorders;
 import net.developerden.randomtp.claims.ClaimProvider;
+import org.bukkit.Bukkit;
 import org.bukkit.ChunkSnapshot;
 import org.bukkit.Location;
 import org.bukkit.Material;
@@ -8,9 +10,11 @@ import org.bukkit.Tag;
 import org.bukkit.World;
 import org.bukkit.entity.Player;
 import org.jetbrains.annotations.NotNull;
+import org.popcraft.chunkyborder.BorderData;
 
 import javax.inject.Inject;
 import javax.inject.Provider;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -35,7 +39,12 @@ public class Teleporter {
         teleporting.add(player.getUniqueId());
         // start inside the future so that a synchronous throw also reaches whenComplete
         return CompletableFuture.completedFuture(player.getWorld())
-                .thenCompose(world -> findFreeLocation(world, 0))
+                .thenCompose(world -> {
+                    final Optional<BorderData> border = Bukkit.getPluginManager().isPluginEnabled("ChunkyBorder")
+                            ? ChunkyBorders.of(world)
+                            : Optional.empty();
+                    return findFreeLocation(world, border.orElse(null), 0);
+                })
                 .thenCompose(location -> player.teleportAsync(location)
                         .thenApply(teleported -> {
                             if (!teleported) {
@@ -50,14 +59,22 @@ public class Teleporter {
         return !teleporting.contains(player.getUniqueId());
     }
 
-    private CompletableFuture<Location> findFreeLocation(World world, int attempts) {
+    private CompletableFuture<Location> findFreeLocation(World world, BorderData border, int attempts) {
         if (attempts >= 50) {
             return CompletableFuture.failedFuture(new AllTeleportAttemptsFailedException());
         }
         final ThreadLocalRandom current = ThreadLocalRandom.current();
         final RandomTPConfig tpConfig = this.config.get();
-        final int x = current.nextInt(tpConfig.minX(), tpConfig.maxX());
-        final int z = current.nextInt(tpConfig.minZ(), tpConfig.maxZ());
+        SearchArea area = new SearchArea(tpConfig.minX(), tpConfig.maxX(), tpConfig.minZ(), tpConfig.maxZ());
+        if (border != null) {
+            area = area.within(border.getCenterX(), border.getCenterZ(), border.getRadiusX(), border.getRadiusZ());
+        }
+        final int x = current.nextInt(area.minX(), area.maxX());
+        final int z = current.nextInt(area.minZ(), area.maxZ());
+        // the area is the border's bounding box, which for a round border has corners outside it
+        if (border != null && !border.getBorder().isBounding(x, z)) {
+            return findFreeLocation(world, border, attempts + 1);
+        }
         // never generate: an ungenerated chunk completes with null and counts as a failed attempt
         return world.getChunkAtAsync(x >> 4, z >> 4, false, true)
                 .thenApply(c -> {
@@ -89,7 +106,7 @@ public class Teleporter {
                     if (location != null && !claims.isClaimed(location)) {
                         return CompletableFuture.completedFuture(location);
                     }
-                    return findFreeLocation(world, attempts + 1);
+                    return findFreeLocation(world, border, attempts + 1);
                 });
 
     }

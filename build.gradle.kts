@@ -17,6 +17,7 @@ repositories {
     maven("https://repo.papermc.io/repository/maven-public/")
     maven("https://repo.bristermitten.me/public/")
     maven("https://jitpack.io")
+    maven("https://repo.codemc.io/repository/maven-public/")
     maven("https://repo.william278.net/releases")
 }
 
@@ -28,6 +29,8 @@ dependencies {
     compileOnly("net.william278.huskclaims:huskclaims-bukkit:1.5.10")
     compileOnly("net.william278.huskclaims:huskclaims-common:1.5.10")
     compileOnly("com.github.Redempt:RedClaims:298da532bd")
+    compileOnly("org.popcraft:chunkyborder-common:1.2.75") { isTransitive = false }
+    compileOnly("org.popcraft:chunky-common:1.5.66") { isTransitive = false }
 
     implementation("me.bristermitten:mittenlib-core:7.1.0-SNAPSHOT")
     implementation("me.bristermitten:mittenlib-minimessage:7.1.0-SNAPSHOT")

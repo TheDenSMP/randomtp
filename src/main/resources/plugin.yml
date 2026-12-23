@@ -8,6 +8,7 @@ depend:
 softdepend:
   - HuskClaims
   - RedClaims
+  - ChunkyBorder
 commands:
   randomtp:
     aliases: [ rtp ]
