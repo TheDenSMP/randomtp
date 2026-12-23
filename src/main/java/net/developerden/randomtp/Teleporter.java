@@ -15,6 +15,7 @@ import org.popcraft.chunkyborder.BorderData;
 import javax.inject.Inject;
 import javax.inject.Provider;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -85,9 +86,20 @@ public class Teleporter {
                     final int lx = x & 15, lz = z & 15;
                     // getHighestBlockYAt is the top non-air block itself (WORLD_SURFACE, so leaves count)
                     int top = snapshot.getHighestBlockYAt(lx, lz);
-                    // land on the ground under trees rather than in the canopy
-                    while (top > world.getMinHeight() && isTreeTop(snapshot.getBlockType(lx, top, lz))) {
-                        top--;
+                    if (world.hasCeiling()) {
+                        final OptionalInt under = RoofedColumn.floorUnderRoof(top, world.getMinHeight(),
+                                y -> snapshot.getBlockType(lx, y, lz) == Material.BEDROCK,
+                                y -> isSafeFloor(snapshot.getBlockType(lx, y, lz)),
+                                y -> isPassable(snapshot.getBlockType(lx, y, lz)));
+                        if (under.isEmpty()) {
+                            return null;
+                        }
+                        top = under.getAsInt();
+                    } else {
+                        // land on the ground under trees rather than in the canopy
+                        while (top > world.getMinHeight() && isTreeTop(snapshot.getBlockType(lx, top, lz))) {
+                            top--;
+                        }
                     }
                     final Material floor = snapshot.getBlockType(lx, top, lz);
                     final String biome = snapshot.getBiome(lx, top + 1, lz).getKey().getKey();
