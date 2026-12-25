@@ -13,6 +13,8 @@ import org.jetbrains.annotations.Nullable;
 import javax.inject.Inject;
 import javax.inject.Provider;
 import java.util.List;
+import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.concurrent.CompletionException;
 
 public class RandomTPCommand implements TabExecutor {
@@ -37,59 +39,80 @@ public class RandomTPCommand implements TabExecutor {
     }
 
     private void runCommand(@NotNull CommandSender sender, @NotNull String[] args) {
-        if (!sender.hasPermission("devden.randomtp")) {
-            lang.send(sender, RandomTPConfig.MessageConfig::noPermission);
-            return;
-        }
-        final boolean teleportingSelf = args.length == 0;
-        if (!teleportingSelf && !sender.hasPermission("devden.randomtp.other")) {
-            lang.send(sender, RandomTPConfig.MessageConfig::noPermission);
-            return;
-        }
-        if (teleportingSelf && !(sender instanceof Player)) {
-            lang.send(sender, RandomTPConfig.MessageConfig::notAPlayer);
-            return;
-        }
-
-        Player target = teleportingSelf ? (Player) sender : Bukkit.getPlayer(args[0]);
-        if (target == null) {
-            lang.send(sender, RandomTPConfig.MessageConfig::unknownPlayer, Maps.of(PLAYER, args[0]));
-            return;
-        }
-        if (!teleporter.canTeleport(target)) {
-            lang.send(target, RandomTPConfig.MessageConfig::tpFailedAlreadyTeleporting, Maps.of(PLAYER, target.getName()));
-            return;
-        }
-        // teleporting someone else is for console / admin use, so it's free
-        final int cost = configProvider.get().tpCost();
-        if (teleportingSelf) {
-            if (!economy.has(target, cost)) {
-                lang.send(target, RandomTPConfig.MessageConfig::tpFailedMoney, Maps.of(PLAYER, target.getName(), "{price}", cost));
-                return;
+        final RandomTPRequest<Player> request = RandomTPRequest.parse(args,
+                sender.hasPermission("devden.randomtp"),
+                sender.hasPermission("devden.randomtp.other"),
+                sender instanceof Player player ? Optional.of(player) : Optional.empty(),
+                name -> Optional.ofNullable(Bukkit.getPlayer(name)));
+        switch (request) {
+            case RandomTPRequest.NoPermission<Player> ignored ->
+                    lang.send(sender, RandomTPConfig.MessageConfig::noPermission);
+            case RandomTPRequest.NotAPlayer<Player> ignored ->
+                    lang.send(sender, RandomTPConfig.MessageConfig::notAPlayer);
+            case RandomTPRequest.UnknownPlayer<Player> unknown ->
+                    lang.send(sender, RandomTPConfig.MessageConfig::unknownPlayer, Maps.of(PLAYER, unknown.name()));
+            case RandomTPRequest.Own<Player> own -> teleportPaying(own.player());
+            case RandomTPRequest.Other<Player> other -> {
+                if (!isBusy(other.target())) {
+                    start(other.target(), OptionalInt.empty());
+                }
             }
-            economy.withdrawPlayer(target, cost);
         }
+    }
 
+    private void teleportPaying(Player player) {
+        if (isBusy(player)) {
+            return;
+        }
+        final int cost = configProvider.get().tpCost();
+        if (!economy.has(player, cost) || !economy.withdrawPlayer(player, cost).transactionSuccess()) {
+            lang.send(player, RandomTPConfig.MessageConfig::tpFailedMoney, Maps.of(PLAYER, player.getName(), "{price}", cost));
+            return;
+        }
+        start(player, OptionalInt.of(cost));
+    }
+
+    private boolean isBusy(Player target) {
+        final boolean busy = !teleporter.canTeleport(target);
+        if (busy) {
+            lang.send(target, RandomTPConfig.MessageConfig::tpFailedAlreadyTeleporting, Maps.of(PLAYER, target.getName()));
+        }
+        return busy;
+    }
+
+    /** Teleports them, giving back what they paid if they end up going nowhere. */
+    private void start(Player target, OptionalInt paid) {
         lang.send(target, RandomTPConfig.MessageConfig::tpStarting, Maps.of(PLAYER, target.getName()));
         teleporter.teleport(target)
-                .whenComplete((location, error) -> {
-                    if (error == null) {
-                        lang.send(target, RandomTPConfig.MessageConfig::tpSuccess,
-                                Maps.of("{location}", location.getX() + ", " + location.getY() + ", " + location.getZ()));
+                .whenComplete((outcome, error) -> {
+                    if (error != null) {
+                        getCause(error).printStackTrace(); // it's an actually serious error and we should log it
+                        failed(target, paid);
                         return;
                     }
-                    final Throwable cause = error instanceof CompletionException ? error.getCause() : error;
-                    lang.send(target, RandomTPConfig.MessageConfig::tpFailed, Maps.of(PLAYER, target.getName()));
-                    if (teleportingSelf) {
-                        economy.depositPlayer(target, cost);
-                    }
-                    if (cause instanceof Teleporter.AlreadyTeleportingException) {
-                        lang.send(target, RandomTPConfig.MessageConfig::tpFailedAlreadyTeleporting, Maps.of(PLAYER, target.getName()));
-                    } else if (!(cause instanceof Teleporter.AllTeleportAttemptsFailedException
-                            || cause instanceof Teleporter.TeleportRejectedException)) {
-                        cause.printStackTrace(); // it's an actually serious error and we should log it
+                    switch (outcome) {
+                        case TeleportOutcome.Arrived arrived -> {
+                            final var location = arrived.location();
+                            lang.send(target, RandomTPConfig.MessageConfig::tpSuccess,
+                                    Maps.of("{location}", location.getX() + ", " + location.getY() + ", " + location.getZ()));
+                        }
+                        case TeleportOutcome.Busy ignored -> {
+                            failed(target, paid);
+                            lang.send(target, RandomTPConfig.MessageConfig::tpFailedAlreadyTeleporting, Maps.of(PLAYER, target.getName()));
+                        }
+                        case TeleportOutcome.NoSpot ignored -> failed(target, paid);
+                        case TeleportOutcome.Rejected ignored -> failed(target, paid);
                     }
                 });
+    }
+
+    private void failed(Player target, OptionalInt paid) {
+        lang.send(target, RandomTPConfig.MessageConfig::tpFailed, Maps.of(PLAYER, target.getName()));
+        paid.ifPresent(cost -> economy.depositPlayer(target, cost));
+    }
+
+    private static Throwable getCause(Throwable error) {
+        return error instanceof CompletionException ? error.getCause() : error;
     }
 
     @Override

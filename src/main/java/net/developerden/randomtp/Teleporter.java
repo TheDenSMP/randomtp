@@ -33,94 +33,89 @@ public class Teleporter {
         this.claims = claims;
     }
 
-    public CompletableFuture<Location> teleport(@NotNull Player player) {
-        if (teleporting.contains(player.getUniqueId())) {
-            return CompletableFuture.failedFuture(new AlreadyTeleportingException());
+    CompletableFuture<TeleportOutcome> teleport(@NotNull Player player) {
+        if (!teleporting.add(player.getUniqueId())) {
+            return CompletableFuture.completedFuture(new TeleportOutcome.Busy());
         }
-        teleporting.add(player.getUniqueId());
         // start inside the future so that a synchronous throw also reaches whenComplete
         return CompletableFuture.completedFuture(player.getWorld())
                 .thenCompose(world -> {
                     final Optional<BorderData> border = Bukkit.getPluginManager().isPluginEnabled("ChunkyBorder")
                             ? ChunkyBorders.of(world)
                             : Optional.empty();
-                    return findFreeLocation(world, border.orElse(null), 0);
+                    return findFreeLocation(world, border, 0);
                 })
-                .thenCompose(location -> player.teleportAsync(location)
-                        .thenApply(teleported -> {
-                            if (!teleported) {
-                                throw new TeleportRejectedException();
-                            }
-                            return location;
-                        }))
-                .whenComplete((location, error) -> teleporting.remove(player.getUniqueId()));
+                .thenCompose(found -> found
+                        .map(location -> player.teleportAsync(location)
+                                .thenApply(teleported -> teleported
+                                        ? (TeleportOutcome) new TeleportOutcome.Arrived(location)
+                                        : new TeleportOutcome.Rejected()))
+                        .orElseGet(() -> CompletableFuture.completedFuture(new TeleportOutcome.NoSpot())))
+                .whenComplete((outcome, error) -> teleporting.remove(player.getUniqueId()));
     }
 
     public boolean canTeleport(@NotNull Player player) {
         return !teleporting.contains(player.getUniqueId());
     }
 
-    private CompletableFuture<Location> findFreeLocation(World world, BorderData border, int attempts) {
+    private CompletableFuture<Optional<Location>> findFreeLocation(World world, Optional<BorderData> border, int attempts) {
         if (attempts >= 50) {
-            return CompletableFuture.failedFuture(new AllTeleportAttemptsFailedException());
+            return CompletableFuture.completedFuture(Optional.empty());
         }
         final ThreadLocalRandom current = ThreadLocalRandom.current();
         final RandomTPConfig tpConfig = this.config.get();
-        SearchArea area = new SearchArea(tpConfig.minX(), tpConfig.maxX(), tpConfig.minZ(), tpConfig.maxZ());
-        if (border != null) {
-            area = area.within(border.getCenterX(), border.getCenterZ(), border.getRadiusX(), border.getRadiusZ());
-        }
+        final SearchArea configured = new SearchArea(tpConfig.minX(), tpConfig.maxX(), tpConfig.minZ(), tpConfig.maxZ());
+        final SearchArea area = border
+                .map(b -> configured.within(b.getCenterX(), b.getCenterZ(), b.getRadiusX(), b.getRadiusZ()))
+                .orElse(configured);
         final int x = current.nextInt(area.minX(), area.maxX());
         final int z = current.nextInt(area.minZ(), area.maxZ());
         // the area is the border's bounding box, which for a round border has corners outside it
-        if (border != null && !border.getBorder().isBounding(x, z)) {
+        if (border.isPresent() && !border.get().getBorder().isBounding(x, z)) {
             return findFreeLocation(world, border, attempts + 1);
         }
         // never generate: an ungenerated chunk completes with null and counts as a failed attempt
         return world.getChunkAtAsync(x >> 4, z >> 4, false, true)
-                .thenApply(c -> {
-                    if (c == null) {
-                        return null;
-                    }
-                    final ChunkSnapshot snapshot = c.getChunkSnapshot(true, true, false);
-                    final int lx = x & 15, lz = z & 15;
-                    // getHighestBlockYAt is the top non-air block itself (WORLD_SURFACE, so leaves count)
-                    int top = snapshot.getHighestBlockYAt(lx, lz);
-                    if (world.hasCeiling()) {
-                        final OptionalInt under = RoofedColumn.floorUnderRoof(top, world.getMinHeight(),
-                                y -> snapshot.getBlockType(lx, y, lz) == Material.BEDROCK,
-                                y -> isSafeFloor(snapshot.getBlockType(lx, y, lz)),
-                                y -> isPassable(snapshot.getBlockType(lx, y, lz)));
-                        if (under.isEmpty()) {
-                            return null;
-                        }
-                        top = under.getAsInt();
-                    } else {
-                        // land on the ground under trees rather than in the canopy
-                        while (top > world.getMinHeight() && isTreeTop(snapshot.getBlockType(lx, top, lz))) {
-                            top--;
-                        }
-                    }
-                    final Material floor = snapshot.getBlockType(lx, top, lz);
-                    final String biome = snapshot.getBiome(lx, top + 1, lz).getKey().getKey();
-                    if (isBlocked(tpConfig.blockedBiomes(), biome) || isBlocked(tpConfig.blockedFloors(), floor.getKey().getKey())) {
-                        return null;
-                    }
-                    if (!isSafeFloor(floor)
-                            || top + 2 >= world.getMaxHeight()
-                            || !isPassable(snapshot.getBlockType(lx, top + 1, lz))
-                            || !isPassable(snapshot.getBlockType(lx, top + 2, lz))) {
-                        return null;
-                    }
-                    return new Location(world, x + 0.5, top + 1.0, z + 0.5);
-                })
-                .thenCompose(location -> {
-                    if (location != null && !claims.isClaimed(location)) {
-                        return CompletableFuture.completedFuture(location);
-                    }
-                    return findFreeLocation(world, border, attempts + 1);
-                });
+                .thenApply(chunk -> Optional.ofNullable(chunk)
+                        .flatMap(c -> standingSpot(world, c.getChunkSnapshot(true, true, false), x, z, tpConfig)))
+                .thenCompose(location -> location.filter(l -> !claims.isClaimed(l)).isPresent()
+                        ? CompletableFuture.completedFuture(location)
+                        : findFreeLocation(world, border, attempts + 1));
+    }
 
+    /** Where a player could stand in this column, if anywhere. */
+    private static Optional<Location> standingSpot(World world, ChunkSnapshot snapshot, int x, int z,
+                                                   RandomTPConfig tpConfig) {
+        final int lx = x & 15, lz = z & 15;
+        // getHighestBlockYAt is the top non-air block itself (WORLD_SURFACE, so leaves count)
+        int top = snapshot.getHighestBlockYAt(lx, lz);
+        if (world.hasCeiling()) {
+            final OptionalInt under = RoofedColumn.floorUnderRoof(top, world.getMinHeight(),
+                    y -> snapshot.getBlockType(lx, y, lz) == Material.BEDROCK,
+                    y -> isSafeFloor(snapshot.getBlockType(lx, y, lz)),
+                    y -> isPassable(snapshot.getBlockType(lx, y, lz)));
+            if (under.isEmpty()) {
+                return Optional.empty();
+            }
+            top = under.getAsInt();
+        } else {
+            // land on the ground under trees rather than in the canopy
+            while (top > world.getMinHeight() && isTreeTop(snapshot.getBlockType(lx, top, lz))) {
+                top--;
+            }
+        }
+        final Material floor = snapshot.getBlockType(lx, top, lz);
+        final String biome = snapshot.getBiome(lx, top + 1, lz).getKey().getKey();
+        if (isBlocked(tpConfig.blockedBiomes(), biome) || isBlocked(tpConfig.blockedFloors(), floor.getKey().getKey())) {
+            return Optional.empty();
+        }
+        if (!isSafeFloor(floor)
+                || top + 2 >= world.getMaxHeight()
+                || !isPassable(snapshot.getBlockType(lx, top + 1, lz))
+                || !isPassable(snapshot.getBlockType(lx, top + 2, lz))) {
+            return Optional.empty();
+        }
+        return Optional.of(new Location(world, x + 0.5, top + 1.0, z + 0.5));
     }
 
     private static boolean isBlocked(java.util.List<String> list, String key) {
@@ -161,15 +156,5 @@ public class Teleporter {
                  SEAGRASS, TALL_SEAGRASS -> false;
             default -> true;
         };
-    }
-
-    public static class AllTeleportAttemptsFailedException extends RuntimeException {
-    }
-
-    public static class TeleportRejectedException extends RuntimeException {
-    }
-
-    public static class AlreadyTeleportingException extends RuntimeException {
-
     }
 }
